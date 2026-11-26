@@ -24,7 +24,6 @@ border-color: rgba(255, 255, 255, 0.3);
 transform: translateY(-2px);
 }
 
-/* 橫幅區塊 */
 .dazhuo-banner {
 position: relative;
 width: 100%;
@@ -151,11 +150,21 @@ color: #ffffff !important;
 
 .dazhuo-btn:active {
 transform: scale(0.96);
-}   
+}
 
 @media screen and (max-width: 736px) {
 .dazhuo-grid {
 grid-template-columns: 1fr;
 gap: 1rem;
 }
+}
+
+#snow-piles {
+max-height: min(140px, 18vh);
+overflow: hidden;
+transition: opacity 0.3s ease-in-out, max-height 0.3s ease-in-out;
+}
+
+body.is-article-visible #snow-piles {
+max-height: 75px;
 }
