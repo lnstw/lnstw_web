@@ -21,16 +21,13 @@
 
 		function updateSnowPileTarget() {
 			var toggleRect = document.getElementById('snow-toggle').getBoundingClientRect(),
-				spaceBelowToggle = window.innerHeight - toggleRect.bottom,
-				isMobile = window.matchMedia('(max-width: 480px)').matches,
-				safetySpace = isMobile ? 40 : 90;
+				spaceBelowToggle = window.innerHeight - toggleRect.bottom;
 
-			snowPileTarget = isMobile
-				? Math.min(100, Math.max(0, spaceBelowToggle - safetySpace))
-				: Math.max(0, spaceBelowToggle - safetySpace);
+			// 電腦、手機同一套規則：積雪最高到下雪按鈕下方 40px，
+			// 再由 CSS 的 max-height（min(140px, 18vh)）限制。
+			snowPileTarget = Math.max(0, spaceBelowToggle - 40);
 			snowPileHeight = Math.min(snowPileHeight, snowPileTarget);
 			snowPile.style.setProperty('--snow-height', snowPileHeight + 'px');
-			pileIsMobile = isMobile;
 			resizePile();
 			if (reducedMotion && snowEnabled)
 				drawSnow(0);
@@ -38,7 +35,7 @@
 
 		function updateSnowPile(time) {
 			var elapsed = lastSnowTime ? Math.min(100, time - lastSnowTime) : 0,
-				growthRate = window.matchMedia('(max-width: 480px)').matches ? 0.012 : 0.004;
+				growthRate = 0.004;
 
 			lastSnowTime = time;
 			if (!reducedMotion && snowPileHeight < snowPileTarget)
@@ -151,7 +148,8 @@
 			snowPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 			snowWidth = window.innerWidth;
 			snowHeight = window.innerHeight;
-			flakeCount = Math.min(260, Math.max(60, Math.floor(snowWidth * snowHeight / 7500)));
+			// 依面積算，手機和電腦的雪一樣密（每 7500px² 一片）。
+			flakeCount = Math.min(260, Math.max(30, Math.floor(snowWidth * snowHeight / 7500)));
 
 			snowCanvas.width = snowWidth * snowPixelRatio;
 			snowCanvas.height = snowHeight * snowPixelRatio;
@@ -272,14 +270,33 @@
 				lastFrameTime = 0;
 		}
 
-		document.addEventListener('pointermove', function(event) {
+		function moveSnowPointer(x, y) {
 			if (snowPointer.x > -9000) {
-				snowPointer.vx = snowPointer.vx * 0.5 + (event.clientX - snowPointer.x) * 0.5;
-				snowPointer.vy = snowPointer.vy * 0.5 + (event.clientY - snowPointer.y) * 0.5;
+				snowPointer.vx = snowPointer.vx * 0.5 + (x - snowPointer.x) * 0.5;
+				snowPointer.vy = snowPointer.vy * 0.5 + (y - snowPointer.y) * 0.5;
 			}
-			snowPointer.x = event.clientX;
-			snowPointer.y = event.clientY;
+			snowPointer.x = x;
+			snowPointer.y = y;
+		}
+		document.addEventListener('pointermove', function(event) {
+			if (event.pointerType !== 'touch')
+				moveSnowPointer(event.clientX, event.clientY);
 		}, { passive: true });
+		// 手機：手指按下、滑動（包含捲動頁面時）都會撥開雪花，跟電腦滑鼠一樣。
+		// 用 touch 事件是因為捲動時 pointer 事件會被瀏覽器取消。
+		document.addEventListener('touchstart', function(event) {
+			var touch = event.touches[0];
+			snowPointer.x = snowPointer.y = -9999;
+			moveSnowPointer(touch.clientX, touch.clientY);
+		}, { passive: true });
+		document.addEventListener('touchmove', function(event) {
+			var touch = event.touches[0];
+			moveSnowPointer(touch.clientX, touch.clientY);
+		}, { passive: true });
+		document.addEventListener('touchend', function(event) {
+			if (!event.touches.length)
+				releaseSnowPointer();
+		});
 		function releaseSnowPointer() {
 			snowPointer.x = snowPointer.y = -9999;
 			snowPointer.vx = snowPointer.vy = 0;
@@ -289,10 +306,9 @@
 				releaseSnowPointer();
 		});
 		document.addEventListener('pointerup', function(event) {
-			if (event.pointerType !== 'mouse')
+			if (event.pointerType === 'pen')
 				releaseSnowPointer();
 		});
-		document.addEventListener('pointercancel', releaseSnowPointer);
 		document.addEventListener('visibilitychange', function() {
 			lastFrameTime = 0;
 		});
@@ -312,7 +328,6 @@
 			pileCap = 0,
 			pileNormalMax = Infinity,
 			pileRenderScale = 1,
-			pileIsMobile = false,
 			snowPuffs = [];
 
 		pileCanvas.className = 'snow-pile-canvas';
@@ -406,7 +421,7 @@
 
 		function stepPile(dt) {
 			var currentMax = readPileMax(),
-				growth = (pileIsMobile ? 0.15 : 0.05) * dt,
+				growth = 0.05 * dt,
 				maxSlope = pileColumnWidth * 0.9,
 				column, limit, difference, moved;
 
