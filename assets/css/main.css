@@ -538,11 +538,15 @@ body {
 		pointer-events: none;
 		cursor: default;
 		transition: opacity 0.3s ease-in-out;
-		background:
-			radial-gradient(ellipse at 14% 100%, rgba(255, 255, 255, 0.92) 0 28%, transparent 29%),
-			radial-gradient(ellipse at 43% 100%, rgba(255, 255, 255, 0.86) 0 35%, transparent 36%),
-			radial-gradient(ellipse at 74% 100%, rgba(255, 255, 255, 0.9) 0 31%, transparent 32%),
-			radial-gradient(ellipse at 96% 100%, rgba(255, 255, 255, 0.82) 0 27%, transparent 28%);
+	}
+
+	.snow-pile-canvas {
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		width: 100%;
+		display: block;
+		pointer-events: none;
 	}
 
 	#snow-piles.snow-pile-bump {

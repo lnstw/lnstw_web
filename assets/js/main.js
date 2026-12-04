@@ -30,6 +30,10 @@
 				: Math.max(0, spaceBelowToggle - safetySpace);
 			snowPileHeight = Math.min(snowPileHeight, snowPileTarget);
 			snowPile.style.setProperty('--snow-height', snowPileHeight + 'px');
+			pileIsMobile = isMobile;
+			resizePile();
+			if (reducedMotion && snowEnabled)
+				drawSnow(0);
 		}
 
 		function updateSnowPile(time) {
@@ -45,62 +49,539 @@
 			snowPile.style.setProperty('--snow-height', snowPileHeight + 'px');
 		}
 
-		function resizeSnow() {
-			var pixelRatio = Math.min(window.devicePixelRatio || 1, 2),
-				width = window.innerWidth,
-				height = window.innerHeight,
-				flakeCount = Math.min(180, Math.max(45, Math.floor(width * height / 11000)));
+		// 預先畫好雪花貼圖，之後每幀只要 drawImage，比每片都 arc() 快很多。
+		function makeSoftSprite(softness) {
+			var canvas = document.createElement('canvas'),
+				context = canvas.getContext('2d'),
+				gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32),
+				core = 0.42 - softness * 0.3;
 
-			snowCanvas.width = width * pixelRatio;
-			snowCanvas.height = height * pixelRatio;
-			snowContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-			snowflakes = [];
+			canvas.width = canvas.height = 64;
+			gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+			gradient.addColorStop(core, 'rgba(255, 255, 255, ' + (0.92 - softness * 0.45) + ')');
+			gradient.addColorStop(core + 0.28, 'rgba(255, 255, 255, ' + (0.28 - softness * 0.12) + ')');
+			gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+			context.fillStyle = gradient;
+			context.fillRect(0, 0, 64, 64);
+			return canvas;
+		}
 
-			for (var index = 0; index < flakeCount; index++) {
-				snowflakes.push({
-					x: Math.random() * width,
-					y: Math.random() * height,
-					radius: Math.pow(Math.random(), 1.8) * 4.8 + 0.55,
-					speed: Math.random() * 1.2 + 0.35,
-					drift: Math.random() * 0.8 - 0.4,
-					opacity: Math.random() * 0.55 + 0.3,
-					phase: Math.random() * Math.PI * 2
-				});
+		function makeCrystalSprite() {
+			var canvas = document.createElement('canvas'),
+				context = canvas.getContext('2d');
+
+			canvas.width = canvas.height = 64;
+			context.translate(32, 32);
+			context.strokeStyle = '#ffffff';
+			context.fillStyle = '#ffffff';
+			context.lineCap = 'round';
+			context.lineWidth = 2.6;
+			context.shadowColor = 'rgba(255, 255, 255, 0.9)';
+			context.shadowBlur = 5;
+
+			for (var arm = 0; arm < 6; arm++) {
+				context.save();
+				context.rotate(arm * Math.PI / 3);
+				context.beginPath();
+				context.moveTo(0, 0);
+				context.lineTo(0, -24);
+				context.moveTo(0, -9);
+				context.lineTo(-6.5, -15.5);
+				context.moveTo(0, -9);
+				context.lineTo(6.5, -15.5);
+				context.moveTo(0, -16.5);
+				context.lineTo(-4.5, -21);
+				context.moveTo(0, -16.5);
+				context.lineTo(4.5, -21);
+				context.stroke();
+				context.restore();
 			}
+
+			context.beginPath();
+			context.arc(0, 0, 3.2, 0, Math.PI * 2);
+			context.fill();
+			return canvas;
+		}
+
+		var snowSprites = {
+				far: makeSoftSprite(0.85),
+				mid: makeSoftSprite(0.25),
+				bokeh: makeSoftSprite(1),
+				crystal: makeCrystalSprite()
+			},
+			snowPixelRatio = 1,
+			snowWidth = 0,
+			snowHeight = 0,
+			lastFrameTime = 0,
+			snowWind = 0,
+			snowGust = 0,
+			nextGustTime = 4000 + Math.random() * 6000,
+			snowPointer = { x: -9999, y: -9999, vx: 0, vy: 0 };
+
+		function resetFlake(flake, scatterY) {
+			// depth: 0 = 遠（小、慢、淡、模糊）, 1 = 近（大、快、亮）
+			var depth = Math.pow(Math.random(), 1.5),
+				isCrystal = depth > 0.62 && depth < 0.93 && Math.random() < 0.3,
+				isBokeh = !isCrystal && depth > 0.93,
+				radius = 0.55 + depth * 2.6 + Math.random() * 0.7;
+
+			flake.depth = depth;
+			flake.type = isCrystal ? 'crystal' : isBokeh ? 'bokeh' : depth < 0.3 ? 'far' : 'mid';
+			flake.radius = isCrystal ? radius * 2.1 + 2 : isBokeh ? radius * 2.2 : radius;
+			flake.x = Math.random() * (snowWidth + 80) - 40;
+			flake.y = scatterY ? Math.random() * snowHeight : -flake.radius * 3 - Math.random() * 60;
+			flake.speed = 0.28 + depth * 1.25 + Math.random() * 0.3;
+			flake.swayAmp = 0.25 + Math.random() * 0.75;
+			flake.swayFreq = 0.0005 + Math.random() * 0.0011;
+			flake.phase = Math.random() * Math.PI * 2;
+			flake.opacity = isBokeh
+				? 0.28 + Math.random() * 0.22
+				: Math.min(1, 0.32 + depth * 0.55 + Math.random() * 0.15);
+			flake.rotation = Math.random() * Math.PI * 2;
+			flake.spin = (Math.random() - 0.5) * 0.03;
+			flake.tumble = Math.random() * Math.PI * 2;
+			flake.vx = 0;
+			flake.vy = 0;
+			return flake;
+		}
+
+		function resizeSnow() {
+			var flakeCount;
+
+			snowPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+			snowWidth = window.innerWidth;
+			snowHeight = window.innerHeight;
+			flakeCount = Math.min(260, Math.max(60, Math.floor(snowWidth * snowHeight / 7500)));
+
+			snowCanvas.width = snowWidth * snowPixelRatio;
+			snowCanvas.height = snowHeight * snowPixelRatio;
+			snowContext.setTransform(snowPixelRatio, 0, 0, snowPixelRatio, 0, 0);
+
+			// 只增減差額，不整批重生（手機網址列伸縮時才不會整片雪閃一下）。
+			if (snowflakes.length > flakeCount)
+				snowflakes.length = flakeCount;
+			while (snowflakes.length < flakeCount)
+				snowflakes.push(resetFlake({}, true));
+
+			snowflakes.sort(function(a, b) {
+				return a.depth - b.depth;
+			});
+		}
+
+		function updateWind(time, dt) {
+			var breeze = Math.sin(time * 0.00011) * 0.45 + Math.sin(time * 0.00031 + 1.7) * 0.25;
+
+			if (time > nextGustTime) {
+				snowGust = (Math.random() < 0.5 ? -1 : 1) * (0.9 + Math.random() * 1.4);
+				nextGustTime = time + 7000 + Math.random() * 9000;
+			}
+			snowGust *= Math.pow(0.992, dt);
+			snowWind += (breeze + snowGust - snowWind) * Math.min(1, 0.02 * dt);
 		}
 
 		function drawSnow(time) {
-			var width = window.innerWidth,
-				height = window.innerHeight;
+			var width = snowWidth,
+				height = snowHeight,
+				dt = lastFrameTime ? Math.min(3, (time - lastFrameTime) / 16.667) : 0,
+				pointerReach = 120,
+				friction;
 
+			lastFrameTime = time;
 			updateSnowPile(time);
+			stepPile(dt);
+			updateWind(time, dt);
+			friction = Math.pow(0.93, dt);
+			snowPointer.vx *= Math.pow(0.85, dt);
+			snowPointer.vy *= Math.pow(0.85, dt);
+
+			snowContext.setTransform(snowPixelRatio, 0, 0, snowPixelRatio, 0, 0);
 			snowContext.clearRect(0, 0, width, height);
-			snowContext.fillStyle = '#ffffff';
 
-			snowflakes.forEach(function(flake) {
-				var horizontalOffset = Math.sin(time * 0.0007 + flake.phase) * 12;
+			for (var index = 0; index < snowflakes.length; index++) {
+				var flake = snowflakes[index],
+					depthScale = 0.35 + flake.depth * 0.9,
+					dx = flake.x - snowPointer.x,
+					dy = flake.y - snowPointer.y,
+					reach = pointerReach * (0.5 + flake.depth * 0.7),
+					distanceSq = dx * dx + dy * dy,
+					sway, size, sprite;
 
-				snowContext.globalAlpha = flake.opacity;
-				snowContext.beginPath();
-				snowContext.arc(flake.x + horizontalOffset, flake.y, flake.radius, 0, Math.PI * 2);
-				snowContext.fill();
+				// 滑鼠經過時把雪花撥開，並帶一點滑鼠的速度。
+				if (distanceSq < reach * reach && distanceSq > 0.01) {
+					var distance = Math.sqrt(distanceSq),
+						force = Math.pow(1 - distance / reach, 2) * depthScale;
 
-				flake.y += flake.speed;
-				flake.x += flake.drift;
-
-				if (flake.y > height + flake.radius) {
-					flake.y = -flake.radius;
-					flake.x = Math.random() * width;
+					flake.vx += (dx / distance * 0.9 + snowPointer.vx * 0.05) * force * dt;
+					flake.vy += (dy / distance * 0.6 + snowPointer.vy * 0.05) * force * dt;
 				}
-				if (flake.x < -20)
-					flake.x = width + 20;
-				else if (flake.x > width + 20)
-					flake.x = -20;
-			});
+				flake.vx *= friction;
+				flake.vy *= friction;
 
+				sway = Math.sin(time * flake.swayFreq + flake.phase) * flake.swayAmp;
+				flake.x += (sway + snowWind * depthScale + flake.vx) * dt;
+				flake.y += (flake.speed + flake.vy) * dt;
+				flake.rotation += (flake.spin + snowWind * 0.004) * dt;
+				flake.tumble += 0.012 * dt;
+
+				// 中、近景的雪花碰到雪面就堆上去（遠景太小、散景在鏡頭前，直接穿過）。
+				if ((flake.type === 'mid' || flake.type === 'crystal') &&
+					flake.x >= 0 && flake.x < width &&
+					flake.y >= pileSurfaceY(flake.x)) {
+					depositSnow(flake.x, flake.radius * 0.35, flake.type === 'crystal' ? 3 : 2);
+					resetFlake(flake, false);
+					continue;
+				}
+				if (flake.y > height + flake.radius * 3) {
+					resetFlake(flake, false);
+					continue;
+				}
+				if (flake.x < -40)
+					flake.x += width + 80;
+				else if (flake.x > width + 40)
+					flake.x -= width + 80;
+
+				sprite = snowSprites[flake.type];
+				snowContext.globalAlpha = flake.opacity;
+
+				if (flake.type === 'crystal') {
+					var cos = Math.cos(flake.rotation),
+						sin = Math.sin(flake.rotation),
+						flatten = 0.55 + 0.45 * Math.abs(Math.cos(flake.tumble)),
+						ratio = snowPixelRatio;
+
+					size = flake.radius * 2.2;
+					snowContext.setTransform(
+						ratio * cos * flatten, ratio * sin * flatten,
+						-ratio * sin, ratio * cos,
+						ratio * flake.x, ratio * flake.y
+					);
+					snowContext.drawImage(sprite, -size / 2, -size / 2, size, size);
+					snowContext.setTransform(ratio, 0, 0, ratio, 0, 0);
+				} else {
+					size = flake.radius * (flake.type === 'bokeh' ? 3.6 : 3.2);
+					snowContext.drawImage(sprite, flake.x - size / 2, flake.y - size / 2, size, size);
+				}
+			}
+
+			stepPuffs(dt);
 			snowContext.globalAlpha = 1;
+			drawPile(time);
 			if (!reducedMotion && snowEnabled)
 				snowAnimationFrame = window.requestAnimationFrame(drawSnow);
+			else
+				lastFrameTime = 0;
+		}
+
+		document.addEventListener('pointermove', function(event) {
+			if (snowPointer.x > -9000) {
+				snowPointer.vx = snowPointer.vx * 0.5 + (event.clientX - snowPointer.x) * 0.5;
+				snowPointer.vy = snowPointer.vy * 0.5 + (event.clientY - snowPointer.y) * 0.5;
+			}
+			snowPointer.x = event.clientX;
+			snowPointer.y = event.clientY;
+		}, { passive: true });
+		function releaseSnowPointer() {
+			snowPointer.x = snowPointer.y = -9999;
+			snowPointer.vx = snowPointer.vy = 0;
+		}
+		document.addEventListener('mouseout', function(event) {
+			if (!event.relatedTarget)
+				releaseSnowPointer();
+		});
+		document.addEventListener('pointerup', function(event) {
+			if (event.pointerType !== 'mouse')
+				releaseSnowPointer();
+		});
+		document.addEventListener('pointercancel', releaseSnowPointer);
+		document.addEventListener('visibilitychange', function() {
+			lastFrameTime = 0;
+		});
+
+		// ── 積雪：用高度表記錄每一欄的雪有多厚，雪花落地就堆上去 ──
+		var pileCanvas = document.createElement('canvas'),
+			pileContext = pileCanvas.getContext('2d'),
+			pileColumnWidth = 4,
+			pileColumns = 0,
+			pileCanvasWidth = 0,
+			pileCanvasHeight = 0,
+			pileHeights = [],
+			pileEnvelope = [],
+			pileBackShape = [],
+			pileSparkles = [],
+			pileSeeds = [Math.random() * 100, Math.random() * 100, Math.random() * 100],
+			pileCap = 0,
+			pileNormalMax = Infinity,
+			pileRenderScale = 1,
+			pileIsMobile = false,
+			snowPuffs = [];
+
+		pileCanvas.className = 'snow-pile-canvas';
+		snowPile.insertBefore(pileCanvas, snowPile.firstChild);
+
+		function pileShape(x, offset) {
+			return 0.5 + 0.5 * (
+				Math.sin(x * 0.0042 + pileSeeds[0] + offset) * 0.55 +
+				Math.sin(x * 0.0107 + pileSeeds[1] + offset * 2.3) * 0.3 +
+				Math.sin(x * 0.029 + pileSeeds[2] + offset * 0.7) * 0.15
+			);
+		}
+
+		function readPileMax() {
+			var value = parseFloat(window.getComputedStyle(snowPile).maxHeight);
+			return isFinite(value) ? value : Infinity;
+		}
+
+		function pileColumnAt(x) {
+			return Math.max(0, Math.min(pileColumns - 1, Math.round(x / pileColumnWidth) + 1));
+		}
+
+		function pileSurfaceY(x) {
+			return snowHeight - pileHeights[pileColumnAt(x)] * pileRenderScale;
+		}
+
+		function resizePile() {
+			var width = window.innerWidth,
+				canvasHeight = Math.ceil(Math.min(snowPileTarget, window.innerHeight * 0.5)) + 10,
+				columns = Math.ceil(width / pileColumnWidth) + 3,
+				oldHeights = pileHeights,
+				oldColumns = pileColumns,
+				column, x;
+
+			if (columns !== oldColumns) {
+				pileHeights = [];
+				pileEnvelope = [];
+				pileBackShape = [];
+				for (column = 0; column < columns; column++) {
+					x = (column - 1) * pileColumnWidth;
+					// 舊的雪按比例搬到新寬度，不會一縮放視窗就整片消失。
+					if (oldColumns > 1) {
+						var source = column * (oldColumns - 1) / (columns - 1),
+							low = Math.floor(source),
+							high = Math.min(oldColumns - 1, low + 1);
+						pileHeights.push(oldHeights[low] + (oldHeights[high] - oldHeights[low]) * (source - low));
+					} else {
+						pileHeights.push(0);
+					}
+					pileEnvelope.push(0.38 + 0.62 * pileShape(x, 0));
+					pileBackShape.push(0.72 + 0.5 * pileShape(x, 2.4));
+				}
+				pileColumns = columns;
+
+				pileSparkles = [];
+				for (var index = Math.floor(width / 28); index > 0; index--) {
+					pileSparkles.push({
+						column: Math.floor(Math.random() * columns),
+						depth: 0.06 + Math.random() * 0.75,
+						phase: Math.random() * Math.PI * 2,
+						speed: 0.0008 + Math.random() * 0.0022,
+						size: 0.8 + Math.random() * 1.3
+					});
+				}
+			}
+
+			if (width !== pileCanvasWidth || canvasHeight !== pileCanvasHeight) {
+				pileCanvasWidth = width;
+				pileCanvasHeight = canvasHeight;
+				pileCanvas.width = width * snowPixelRatio;
+				pileCanvas.height = canvasHeight * snowPixelRatio;
+				pileCanvas.style.height = canvasHeight + 'px';
+			}
+		}
+
+		function depositSnow(x, amount, spread) {
+			var center = pileColumnAt(x);
+
+			for (var offset = -spread; offset <= spread; offset++) {
+				var column = center + offset,
+					limit, weight;
+
+				if (column < 0 || column >= pileColumns)
+					continue;
+				limit = Math.min(pileCap, pileEnvelope[column] * pileCap * 1.1);
+				weight = 1 - Math.abs(offset) / (spread + 1);
+				if (pileHeights[column] < limit)
+					pileHeights[column] = Math.min(limit, pileHeights[column] + amount * weight);
+			}
+		}
+
+		function stepPile(dt) {
+			var currentMax = readPileMax(),
+				growth = (pileIsMobile ? 0.15 : 0.05) * dt,
+				maxSlope = pileColumnWidth * 0.9,
+				column, limit, difference, moved;
+
+			if (!document.body.classList.contains('is-article-visible'))
+				pileNormalMax = currentMax;
+			pileCap = Math.min(snowPileHeight, pileNormalMax);
+			// 打開文章時積雪區會變矮，整片雪跟著壓扁，關掉後再恢復。
+			pileRenderScale = pileCap > 0 ? Math.min(1, currentMax / pileCap) : 1;
+
+			for (column = 0; column < pileColumns; column++) {
+				limit = pileEnvelope[column] * pileCap;
+				if (reducedMotion)
+					pileHeights[column] = limit;
+				else if (pileHeights[column] < limit)
+					pileHeights[column] = Math.min(limit, pileHeights[column] + growth * (0.4 + pileEnvelope[column]));
+				else if (pileHeights[column] > pileCap)
+					pileHeights[column] += (pileCap - pileHeights[column]) * Math.min(1, 0.05 * dt);
+			}
+
+			// 太陡的地方會往旁邊滑下去，形成自然的雪坡。
+			for (column = 0; column < pileColumns - 1; column++) {
+				difference = pileHeights[column] - pileHeights[column + 1];
+				if (Math.abs(difference) > maxSlope) {
+					moved = (Math.abs(difference) - maxSlope) * 0.3 * Math.sign(difference);
+					pileHeights[column] -= moved;
+					pileHeights[column + 1] += moved;
+				}
+			}
+		}
+
+		function tracePile(context, heightAt, closed) {
+			var height = pileCanvasHeight,
+				scale = pileRenderScale,
+				lastX = (pileColumns - 2) * pileColumnWidth,
+				previousX = -pileColumnWidth,
+				previousY = height - heightAt(0) * scale;
+
+			context.beginPath();
+			if (closed) {
+				context.moveTo(previousX, height + 2);
+				context.lineTo(previousX, previousY);
+			} else {
+				context.moveTo(previousX, previousY);
+			}
+			for (var column = 1; column < pileColumns; column++) {
+				var x = (column - 1) * pileColumnWidth,
+					y = height - heightAt(column) * scale;
+
+				context.quadraticCurveTo(previousX, previousY, (previousX + x) / 2, (previousY + y) / 2);
+				previousX = x;
+				previousY = y;
+			}
+			context.lineTo(lastX, previousY);
+			if (closed) {
+				context.lineTo(lastX, height + 2);
+				context.closePath();
+			}
+		}
+
+		function frontHeight(column) {
+			return pileHeights[column];
+		}
+
+		function backHeight(column) {
+			return Math.min(pileCap, pileHeights[column] * pileBackShape[column]);
+		}
+
+		function drawPile(time) {
+			var context = pileContext,
+				ratio = snowPixelRatio,
+				height = pileCanvasHeight,
+				top = height - Math.max(8, pileCap * pileRenderScale),
+				gradient;
+
+			context.setTransform(ratio, 0, 0, ratio, 0, 0);
+			context.clearRect(0, 0, pileCanvasWidth, height);
+			if (pileCap <= 0.5)
+				return;
+
+			// 後排：偏藍、半透明，讓雪堆有前後層次。
+			tracePile(context, backHeight, true);
+			context.fillStyle = 'rgba(208, 222, 244, 0.5)';
+			context.fill();
+
+			// 前排主體。
+			gradient = context.createLinearGradient(0, top, 0, height);
+			gradient.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+			gradient.addColorStop(0.4, 'rgba(243, 247, 255, 0.96)');
+			gradient.addColorStop(1, 'rgba(196, 212, 238, 0.94)');
+			tracePile(context, frontHeight, true);
+			context.fillStyle = gradient;
+			context.fill();
+
+			// 表面下方一道淡淡的陰影，看起來比較有厚度。
+			context.save();
+			context.clip();
+			context.translate(0, 4);
+			tracePile(context, frontHeight, false);
+			context.lineWidth = 6;
+			context.strokeStyle = 'rgba(160, 182, 220, 0.2)';
+			context.stroke();
+			context.restore();
+
+			// 表面亮邊。
+			tracePile(context, frontHeight, false);
+			context.lineWidth = 1.6;
+			context.strokeStyle = '#ffffff';
+			context.shadowColor = 'rgba(255, 255, 255, 0.9)';
+			context.shadowBlur = 6;
+			context.stroke();
+			context.shadowBlur = 0;
+
+			// 雪面上一閃一閃的反光。
+			context.fillStyle = '#ffffff';
+			pileSparkles.forEach(function(sparkle) {
+				var surface = pileHeights[sparkle.column] * pileRenderScale,
+					twinkle = reducedMotion ? 0.5 : Math.pow(Math.max(0, Math.sin(time * sparkle.speed + sparkle.phase)), 14),
+					x, y, arm;
+
+				if (surface < 6 || twinkle < 0.03)
+					return;
+				x = (sparkle.column - 1) * pileColumnWidth;
+				y = height - surface * (1 - sparkle.depth);
+				arm = sparkle.size * (1.5 + twinkle * 2.5);
+				context.globalAlpha = twinkle;
+				context.fillRect(x - arm, y - 0.4, arm * 2, 0.8);
+				context.fillRect(x - 0.4, y - arm, 0.8, arm * 2);
+				context.beginPath();
+				context.arc(x, y, sparkle.size * 0.7, 0, Math.PI * 2);
+				context.fill();
+			});
+			context.globalAlpha = 1;
+		}
+
+		function stepPuffs(dt) {
+			for (var index = snowPuffs.length - 1; index >= 0; index--) {
+				var puff = snowPuffs[index],
+					size;
+
+				puff.vy += 0.11 * dt;
+				puff.vx *= Math.pow(0.97, dt);
+				puff.x += puff.vx * dt;
+				puff.y += puff.vy * dt;
+				puff.life -= dt;
+				if (puff.life <= 0 || (puff.vy > 0 && puff.y > pileSurfaceY(puff.x))) {
+					snowPuffs.splice(index, 1);
+					continue;
+				}
+				size = puff.radius * 3.2;
+				snowContext.globalAlpha = Math.min(1, puff.life / 25) * 0.9;
+				snowContext.drawImage(snowSprites.mid, puff.x - size / 2, puff.y - size / 2, size, size);
+			}
+		}
+
+		function stompSnow(x, y) {
+			var center = pileColumnAt(x);
+
+			// 踩下去的地方凹一點，之後會慢慢被新雪補平。
+			for (var offset = -3; offset <= 3; offset++) {
+				var column = center + offset;
+				if (column >= 0 && column < pileColumns)
+					pileHeights[column] = Math.max(0, pileHeights[column] - 3 * (1 - Math.abs(offset) / 4));
+			}
+			if (reducedMotion)
+				return;
+			for (var count = 0; count < 12; count++) {
+				snowPuffs.push({
+					x: x + (Math.random() - 0.5) * 14,
+					y: y,
+					vx: (Math.random() - 0.5) * 2.8,
+					vy: -1 - Math.random() * 2.2,
+					radius: 0.7 + Math.random() * 1.5,
+					life: 35 + Math.random() * 30
+				});
+			}
 		}
 
 		function setSnowEnabled(enabled) {
@@ -129,26 +610,8 @@
 		}
 
 		function isOnSnow(event) {
-			var pileRect = snowPile.getBoundingClientRect(),
-				x = (event.clientX - pileRect.left) / pileRect.width,
-				y = (event.clientY - pileRect.top) / pileRect.height,
-				mounds = [
-					{ center: 0.14, radius: 0.31 },
-					{ center: 0.43, radius: 0.39 },
-					{ center: 0.74, radius: 0.35 },
-					{ center: 0.96, radius: 0.3 }
-				];
-
-			return mounds.some(function(mound) {
-				var horizontalDistance = (x - mound.center) / mound.radius,
-					topEdge;
-
-				if (Math.abs(horizontalDistance) > 1)
-					return false;
-
-				topEdge = 1 - 0.58 * Math.sqrt(1 - horizontalDistance * horizontalDistance);
-				return y >= topEdge;
-			});
+			return pileHeights[pileColumnAt(event.clientX)] * pileRenderScale > 4 &&
+				event.clientY >= pileSurfaceY(event.clientX) - 2;
 		}
 
 		resizeSnow();
@@ -165,6 +628,9 @@
 				return;
 
 			addSnowMark(event, 'snow-mouse-print');
+			stompSnow(event.clientX, event.clientY);
+			if (reducedMotion)
+				drawSnow(0);
 		});
 		if (reducedMotion) {
 			drawSnow(0);
